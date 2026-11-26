@@ -1,0 +1,161 @@
+Para rodar seu projeto na Vercel com banco de dados persistente, a opção mais direta e gratuita é usar Flask com PostgreSQL (como Neon ou Supabase, que têm planos gratuitos e integração fácil com a Vercel). [1]
+Abaixo está o projeto completo adaptado, mantendo exatamente as mesmas rotas, validações e retornos JSON do seu código original. [1]
+
+1. Estrutura de arquivos na raiz do projeto
+
+Organize seu repositório assim para que a Vercel sirva o HTML/arquivos estáticos diretamente pela CDN e redirecione /api/* para o Python:
+Mostrar código
+Baixar SVG do diagrama
+(Nota: se preferir manter index.html e static/ na raiz exatamente como já estão hoje, a configuração do vercel.json abaixo já funciona sem precisar mover nada).
+
+2. Arquivo requirements.txt (na raiz)
+
+Adicione o Flask e o driver do PostgreSQL (psycopg2-binary):
+text
+flask
+psycopg2-binary
+Use o código com cuidado.
+
+3. Arquivo vercel.json (na raiz)
+
+Crie este arquivo para dizer à Vercel que todas as requisições que começam com /api/ devem ir para o seu código Python, enquanto o index.html e a pasta static/ são entregues normalmente:
+json
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.py"
+    }
+  ]
+}
+Use o código com cuidado.
+
+4. Arquivo api/index.py (substituindo o server.py)
+
+Crie a pasta api na raiz e salve este código dentro dela como index.py (ou mantenha como api/server.py ajustando o destination no vercel.json):
+python
+import os
+import psycopg2
+from psycopg2.extras import RealDictCursor
+from flask import Flask, request, jsonify
+
+app = Flask(__name__)
+
+# Pega a URL do banco nas variáveis de ambiente da Vercel
+DATABASE_URL = os.environ.get("DATABASE_URL")
+
+
+def get_db():
+    if not DATABASE_URL:
+        raise RuntimeError("A variável DATABASE_URL não foi configurada.")
+    return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+
+
+def init_db():
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS jogadores (
+                id SERIAL PRIMARY KEY,
+                nome VARCHAR(20) UNIQUE NOT NULL,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+    conn.commit()
+    conn.close()
+
+
+# Libera CORS (equivalente aos headers Access-Control-Allow-* do seu código)
+@app.after_request
+def add_cors_headers(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    return response
+
+
+@app.route("/api/jogadores", methods=["GET", "POST", "OPTIONS"])
+def jogadores():
+    if request.method == "OPTIONS":
+        return ("", 204)
+
+    init_db()
+
+    if request.method == "GET":
+        conn = get_db()
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT id, nome, TO_CHAR(criado_em, 'YYYY-MM-DD HH24:MI:SS') AS criado_em
+                FROM jogadores
+                ORDER BY LOWER(nome)
+            """)
+            lista = cur.fetchall()
+        conn.close()
+        return jsonify({"jogadores": lista})
+
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        nome = (data.get("nome") or "").strip()
+
+        if not nome:
+            return jsonify({"erro": "Nome obrigatório"}), 400
+        if len(nome) < 2:
+            return jsonify({"erro": "Mínimo 2 letras"}), 400
+        if len(nome) > 20:
+            return jsonify({"erro": "Máximo 20 letras"}), 400
+
+        conn = get_db()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO jogadores (nome)
+                    VALUES (%s)
+                    RETURNING id, nome, TO_CHAR(criado_em, 'YYYY-MM-DD HH24:MI:SS') AS criado_em
+                    """,
+                    (nome,),
+                )
+                jogador = cur.fetchone()
+            conn.commit()
+            conn.close()
+            return jsonify({"ok": True, "jogador": jogador})
+        except psycopg2.IntegrityError:
+            conn.rollback()
+            conn.close()
+            return jsonify({"erro": "Nome já cadastrado"}), 409
+
+
+@app.route("/api/jogadores/<int:jid>", methods=["DELETE", "OPTIONS"])
+def deletar_jogador(jid):
+    if request.method == "OPTIONS":
+        return ("", 204)
+
+    init_db()
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM jogadores WHERE id = %s", (jid,))
+        deletados = cur.rowcount
+    conn.commit()
+    conn.close()
+
+    if deletados == 0:
+        return jsonify({"erro": "Não encontrado"}), 404
+
+    return jsonify({"ok": True, "id": jid})
+
+
+# Para rodar localmente no VS Code (python api/index.py)
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=True)
+Use o código com cuidado.
+
+5. Como conectar o banco de dados na Vercel
+
+1. Crie uma conta gratuita no Neon ou Supabase e crie um projeto.
+2. Copie a Connection String (URI do PostgreSQL, que começa com postgresql://...).
+3. No painel do seu projeto na Vercel, vá em Settings > Environment Variables.
+4. Adicione uma nova variável:
+	• Name: DATABASE_URL
+	• Value: (cole a URI postgresql://...)
+5. Faça o Deploy (ou Redeploy). A tabela jogadores será criada automaticamente na primeira requisição.
+Se você preferir usar outro banco de dados (como Turso/SQLite na nuvem, MongoDB ou MySQL) ou precisar ajustar as chamadas no seu index.html, me avise qual escolher que eu adapto o código para ele.
